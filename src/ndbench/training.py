@@ -264,13 +264,16 @@ def train(cfg: TrainConfig, out_dir: str | Path, quiet: bool = False, resume: bo
     latest = out / "latest.pt"
     log_path = out / "log.jsonl"
     if resume and latest.exists():
-        st = torch.load(latest, map_location=device, weights_only=False)
+        # Load on the CPU: torch.set_rng_state needs a CPU tensor, and
+        # load_state_dict copies model/optimizer tensors to the GPU itself.
+        st = torch.load(latest, map_location="cpu", weights_only=False)
         if st["train_config"] != asdict(cfg):
             raise ValueError(f"{latest} was made with a different config; use a new output folder")
         model.load_state_dict(st["model"])
         opt.load_state_dict(st["opt"])
         sched.load_state_dict(st["sched"])
-        ema.shadow, ema.updates = st["ema"], st["ema_updates"]
+        ema.shadow = {k: v.to(device) for k, v in st["ema"].items()}
+        ema.updates = st["ema_updates"]
         torch.set_rng_state(st["torch_rng"])
         start_step, elapsed_before = st["step"], st["elapsed"]
         if not quiet:
