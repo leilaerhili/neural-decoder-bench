@@ -175,3 +175,26 @@ def test_auto_device_never_picks_apple_gpu(monkeypatch):
         monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     assert pick_device("auto").type == "cpu"
     assert pick_device("cpu").type == "cpu"
+
+
+
+def test_resume_loads_state_on_cpu(tmp_path, monkeypatch):
+    """Bug from the first GPU run: loading latest.pt with map_location="cuda" put
+    the saved random-number state on the GPU, and torch.set_rng_state refuses
+    that. Resuming must load onto the CPU (load_state_dict moves weights to the GPU)."""
+    import ndbench.training as tr
+
+    cfg = _tiny_cfg()
+    train(cfg, tmp_path, quiet=True, stop_after_steps=6)
+    calls = []
+    real_load = torch.load
+
+    def spy(path, *a, **kw):
+        calls.append(kw.get("map_location"))
+        return real_load(path, *a, **kw)
+
+    monkeypatch.setattr(tr.torch, "load", spy)
+    assert train(cfg, tmp_path, quiet=True).name == "final.pt"
+    # The old code passed the training device (torch.device("cuda") on a GPU);
+    # the rule is a literal "cpu" whatever device training runs on.
+    assert calls and all(isinstance(m, str) and m == "cpu" for m in calls)
