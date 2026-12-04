@@ -57,73 +57,47 @@ the numbers into `docs/results/` (they're the "G0c-surface pilot" in the plan).
 **Stop and rethink if** a distance-7 run would cost more than about $15:
 the whole core project has to fit in about $150.
 
-## 4. Train (runs for hours: keep it alive with tmux)
+## 4. Train: one command runs everything (unattended, ~15 hours)
 
-`tmux` keeps the run going if your browser or laptop disconnects.
+The training noise level was settled on 2026-12-04 (0.5%; see
+`docs/results/2026-12-04_cascade_d5_training_noise.md`). Everything else in
+Phase 2 is one script: two short learning-rate runs, picking the best rate on
+identical test shots, the four long runs (d5 seeds 0–2, d7 seed 0), and
+scoring them against PyMatching.
+
+On the GPU machine (prompt `ubuntu@brev-...`), one command at a time:
 
 ```bash
-tmux new -s train
+cd ~/neural-decoder-bench
 source .venv/bin/activate
-
-# First: 5 short tuning runs (1e7 samples each), on distance 5.
-# (a) Which training noise level? Uniform p = 0.5% is already above threshold
-#     on our circuits (docs/results/2026-11-20_reference_surface.md), so the
-#     paper's 0.7% may be too high.
-for PT in 0.003 0.005 0.007; do
-  python scripts/train_cascade.py --code surface_d5 --p-train $PT --samples 1e7 \
-      --batch 4096 --hidden 128 --layers 5 --lr 1e-3 --workers 4 --curriculum 0.02 \
-      --out runs/tune_d5_p${PT}
-done
+git pull
+nohup bash scripts/run_surface_phase2.sh > phase2.log 2>&1 &
 ```
 
-The validation sets differ between those runs (each is at its own p), so
-compare them on the *same* test shots instead:
+`nohup ... &` keeps it running after you disconnect or close the laptop. (We
+use it instead of tmux because tmux's `Ctrl-b` shortcut is easy to get wrong.)
+
+Check progress any time:
 
 ```bash
-for PT in 0.003 0.005 0.007; do
-  python scripts/eval_checkpoint.py runs/tune_d5_p${PT}/final.pt --noise uniform --p 0.003 --shots 200000
-done
+cd ~/neural-decoder-bench
+grep "^\[" phase2.log        # one line per started/finished run
+tail -3 phase2.log           # latest training progress
 ```
 
-Pick the p_train with the fewest errors, then two learning-rate runs at it:
+Healthy training lines show `samples_per_s` around 12,000–14,000 for d = 5
+and ~4,000 for d = 7 on an L4. (Before the 2026-12-04 speed-up it was ~7,200.)
 
-```bash
-PT=0.005   # <- the winner from above
-for LR in 3e-4 3e-3; do
-  python scripts/train_cascade.py --code surface_d5 --p-train $PT --samples 1e7 \
-      --batch 4096 --hidden 128 --layers 5 --lr $LR --workers 4 --curriculum 0.02 \
-      --out runs/tune_d5_p${PT}_lr${LR}
-done
-```
+**If the machine stops or the connection drops mid-run:** reconnect, then
+rerun the same `nohup` line. Finished runs are skipped and the interrupted one
+resumes where it was. Rough timing on an L4: learning-rate runs ~45 min, each
+d = 5 run ~2–4 h, the d = 7 run ~6–7 h, scoring ~30 min, about 15 hours total
+(~$13–15 at $0.90/h).
 
-Detach with `Ctrl-b` then `d`. Reattach later with `tmux attach -t train`.
-Watch progress from another terminal:
+When `phase2.log` ends with `ALL DONE`, go straight to step 7 and stop the
+machine.
 
-```bash
-tail -f runs/*/log.jsonl
-```
-
-Compare the learning rates the same way (all three now share p_train, so `val_ler_ema`
-in each `log.jsonl` works too). Then the real runs, with the winning p_train and LR:
-
-```bash
-LR=1e-3   # <- the winning learning rate (1e-3 is the run from the noise-level step)
-for SEED in 0 1 2; do
-  python scripts/train_cascade.py --code surface_d5 --p-train $PT --samples 1e8 \
-      --batch 4096 --hidden 128 --layers 5 --lr $LR --workers 4 --curriculum 0.02 \
-      --seed $SEED --out runs/cascade_d5_uniform_s$SEED
-done
-python scripts/train_cascade.py --code surface_d7 --p-train $PT --samples 1e8 \
-    --batch 4096 --hidden 128 --layers 7 --lr $LR --workers 4 --curriculum 0.02 \
-    --out runs/cascade_d7_uniform_s0
-```
-
-**If the machine stops** (spot instance, crash): start it again, `cd` into the
-folder, activate, and rerun the *same* command. It resumes from
-`runs/<name>/latest.pt` and produces exactly the same model as an
-uninterrupted run.
-
-## 5. Score the models (on the GPU machine)
+## 5. Score the models (done by the script; to rerun by hand)
 
 ```bash
 for P in 0.001 0.002 0.003 0.005; do

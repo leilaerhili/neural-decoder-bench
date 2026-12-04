@@ -36,8 +36,8 @@ A fair, side-by-side comparison of neural decoders for quantum error correction.
 - **Test-case generator** (`src/ndbench/data/`): gives every decoder the same problems.
 - **Reference decoders** (`src/ndbench/decoders/`): Tesseract, Relay-BP and PyMatching, all ready to run.
 - **Scorekeeper** (`src/ndbench/eval/`): counts each decoder's mistakes and saves the results.
-- **Cascade, first version** (`src/ndbench/models/cascade.py`, `training.py`): written and training. First run on the smallest surface code beats PyMatching and ties Tesseract; see [`docs/results/`](docs/results/).
-- **Tests** (`tests/`): 84 self-checks, all passing.
+- **Cascade, first version** (`src/ndbench/models/cascade.py`, `training.py`): written and training on a GPU. On the distance-5 surface code, a short run already makes 29% fewer errors than PyMatching and is within ~20% of Tesseract; see [`docs/results/`](docs/results/).
+- **Tests** (`tests/`): 87 self-checks, all passing.
 - **Placeholder for the GNN** (`src/ndbench/models/gnn.py`): described, not built yet.
 - **The plan** ([`docs/PLAN.md`](docs/PLAN.md)): the detailed step-by-step roadmap. Decisions made along the way are in [`docs/decisions.md`](docs/decisions.md).
 
@@ -54,9 +54,9 @@ A fair, side-by-side comparison of neural decoders for quantum error correction.
 
 ## Next steps
 
-- Email the Cascade authors asking for their code.
-- Ask about university computing time.
-- Rent a GPU and train Cascade on the distance-5 and distance-7 surface codes, following [`docs/GPU_RUNBOOK.md`](docs/GPU_RUNBOOK.md).
+- Run the long surface-code training on the GPU (one script, ~15 hours): [`docs/GPU_RUNBOOK.md`](docs/GPU_RUNBOOK.md), step 4.
+- Score the results against Tesseract and write up the surface-code checkpoint (G1).
+- Then: the GNN decoder (step 3), and SI1000 noise for Cascade.
 
 ## How to run it
 
@@ -72,7 +72,7 @@ uv pip install -e ".[baselines,nn,dev]"
 # each time you open a new Terminal window
 source .venv/bin/activate
 
-# run the self-checks (should say 44 passed)
+# run the self-checks (should say 87 passed)
 pytest
 ```
 

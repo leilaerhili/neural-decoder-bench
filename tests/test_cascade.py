@@ -198,3 +198,48 @@ def test_resume_loads_state_on_cpu(tmp_path, monkeypatch):
     # The old code passed the training device (torch.device("cuda") on a GPU);
     # the rule is a literal "cpu" whatever device training runs on.
     assert calls and all(isinstance(m, str) and m == "cpu" for m in calls)
+
+
+def test_fast_ema_matches_simple_ema():
+    """The batched EMA update gives the same averaged weights as the plain
+    per-tensor loop it replaced (including BatchNorm buffers)."""
+    from ndbench.training import EMA
+
+    lay = SurfaceLayout.from_circuit(noiseless("surface_d3", "Z"))
+    torch.manual_seed(0)
+    model = CascadeSurface(lay, CascadeConfig(**SMALL))
+    ema = EMA(model, 0.99)
+    ref = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    opt = torch.optim.SGD(model.parameters(), lr=1e-2)
+    shots = Sampler(noisy("surface_d3", "uniform", 0.01), 3).sample(64)
+    x = torch.from_numpy(lay.to_tensor(shots.dets))
+    y = torch.from_numpy(shots.obs.astype(np.float32))
+    for n in range(1, 8):
+        model.train()  # forward pass also updates BatchNorm running stats
+        torch.nn.functional.binary_cross_entropy_with_logits(model(x), y).backward()
+        opt.step()
+        opt.zero_grad()
+        ema.update()
+        d = min(0.99, (1 + n) / (10 + n))
+        for k, v in model.state_dict().items():
+            if v.dtype.is_floating_point:
+                ref[k].mul_(d).add_(v, alpha=1 - d)
+            else:
+                ref[k].copy_(v)
+    for k in ref:
+        assert torch.isfinite(ref[k].float()).all(), k
+        assert torch.allclose(ema.shadow[k].float(), ref[k].float(), atol=1e-6), k
+
+
+def test_score_checkpoints_ranks_on_identical_shots(tmp_path):
+    """The picker scores every model on the same test shots and sorts best first.
+    Scoring the same model twice gives the identical count (same shots)."""
+    from ndbench.eval.select import score_checkpoints
+
+    a = train(_tiny_cfg(samples=512 * 6, model={"hidden": 16, "layers": 3}), tmp_path / "a", quiet=True)
+    b = train(_tiny_cfg(samples=512 * 6, model={"hidden": 16, "layers": 3}, seed=1), tmp_path / "b", quiet=True)
+    ranked = score_checkpoints([a, b, a], "uniform", 0.005, 3000, device="cpu")
+    assert [r.shots for r in ranked] == [3000, 3000, 3000]
+    assert [r.failures for r in ranked] == sorted(r.failures for r in ranked)
+    a_scores = [r.failures for r in ranked if r.checkpoint == str(a)]
+    assert len(a_scores) == 2 and a_scores[0] == a_scores[1]

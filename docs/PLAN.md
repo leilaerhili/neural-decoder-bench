@@ -69,8 +69,9 @@ To do:
 3. ✅ Training loop (`ndbench/training.py`): on-the-fly Stim sampling, BCE, AdamW for every model (decision 2026-11-20), warmup + cosine schedule, EMA, checkpoints at 1e6, 3e6, 1e7, 3e7, 1e8 samples. GPU-ready (2026-11-20): resumable from `latest.pt` with an identical result, parallel sampling workers with a fixed shot order, bf16 on CUDA, the paper's low-p curriculum (`--curriculum 0.02`). Step-by-step instructions: `docs/GPU_RUNBOOK.md`.
 3b. ✅ First run (CPU, d = 3, 2.5M shots): beats PyMatching, ties Tesseract on uniform noise; see `docs/results/2026-11-20_cascade_d3_first_run.md`.
 4. **Surface pilot (G0c-surface):** rent a GPU; run `scripts/benchmark_training.py` (5 minutes) for training throughput and projected cost per run. Sampling won't be the bottleneck: one CPU worker generates ~480k d = 5 shots/s.
-5. Tuning: 6 short runs (1e7 samples): learning rate × {H = 64, 128}.
-6. Train `surface_d5`, uniform, p_train = 0.7%, 3 seeds; then `surface_d7`, 1 seed.
+4b. ✅ GPU speed test (L4, 2026-12-03): d = 5 ~13,800 shots/s (≈2 h and ≈$1.80 per 1e8-shot run), d = 7 ~4,400 shots/s (≈6.3 h, ≈$5.70). Sampling is never the bottleneck.
+5. Tuning: ✅ training noise level: 0.5% beats 0.3% and the paper's 0.7% (`docs/results/2026-12-04_cascade_d5_training_noise.md`); learning rate {3e-4, 1e-3, 3e-3} at H = 128, run by `scripts/run_surface_phase2.sh`. (H = 64 dropped: the paper shows it generalizes worse, and runs are cheap enough for H = 128.)
+6. Train `surface_d5`, uniform, p_train = 0.5%, 3 seeds; then `surface_d7`, 1 seed (`scripts/run_surface_phase2.sh`).
 
 **G1 (Cascade reproduction).** Our circuits differ from the paper's, so the criteria are relative: on `surface_d5` and `surface_d7` uniform at p ≤ 0.3%, Cascade beats PyMatching and is within 2× of Tesseract-long-beam (the paper puts full-size Cascade between correlated matching and Tesseract; ours is smaller and trained on less data); error suppression from d = 5 to 7 is at least PyMatching's.
 *Fallbacks, in order:* (a) debug list (input mapping, readout support, label basis, learning rate, train p); (b) email the authors for code or checkpoints (do this in week 1 regardless); (c) report as a "Cascade-style CNN" with the measured gap stated.
