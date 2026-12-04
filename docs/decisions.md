@@ -130,3 +130,32 @@ PyTorch/macOS incompatibility in 3D convolutions that Python can't catch.
 "auto" now means: NVIDIA GPU if present, else CPU. Small laptop runs are fine
 on the CPU, and real training runs on rented NVIDIA GPUs. `--device mps` still
 works for anyone who wants to try it.
+
+## 2026-12-04: Train at p = 0.5% (uniform noise, surface code)
+Three short d = 5 runs trained at 0.3%, 0.5% and 0.7%, scored on the same
+200,000 test shots at p = 0.3%: 0.5% wins (5,082 vs 5,220 and 5,297 errors).
+See `docs/results/2026-12-04_cascade_d5_training_noise.md`. Used for all long
+uniform-noise surface runs. Reverse if: the learning-rate step changes the
+ranking (unlikely; then rerun this comparison at the new learning rate).
+
+## 2026-12-04: Training loop sped up
+The first GPU runs trained at ~7,200 shots/s, half the 13,800/s of the speed
+test. Causes: reading the loss every step (`loss.item()`) made the CPU wait
+for the GPU, so batch preparation and training never overlapped; the weight
+average was updated one tensor at a time (~100 small GPU operations per
+step); batches were copied from non-pinned memory. Fixed: loss summed on the
+GPU and read only when logging, batched (`foreach`) EMA update (tested equal
+to the old one), pinned memory, cuDNN autotuning. Not measurable here (no
+GPU); check `samples_per_s` in the next run's log.
+
+## 2026-12-04: One script runs the rest of Phase 2
+`scripts/run_surface_phase2.sh` runs the learning-rate step, picks the best
+rate on identical test shots (`scripts/pick_best.py`), runs the four long
+uniform-noise runs (d5 seeds 0–2, d7 seed 0) and scores them against
+PyMatching, unattended. Rerunning skips finished runs and resumes interrupted
+ones. Dry-run end to end on a CPU with tiny settings before use.
+
+## 2026-12-04: Idle GPU time is the main budget risk
+The first session left the L4 running idle overnight (~$20 of $188). Training
+itself is cheap (~$2 per d = 5 run, ~$6 per d = 7 run). The runbook and the
+queue script now end with an explicit "stop the machine" step.

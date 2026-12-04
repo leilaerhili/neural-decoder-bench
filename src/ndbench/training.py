@@ -175,24 +175,37 @@ def ordered_batches(cfg: TrainConfig, layout: SurfaceLayout, start_step: int = 0
 # --------------------------------------------------------------------------
 
 class EMA:
-    """Exponential moving average of the weights (the model that gets evaluated)."""
+    """Exponential moving average of the weights (the model that gets evaluated).
+
+    Updated with batched ("foreach") tensor operations: one call per step
+    instead of ~100 small GPU operations, which matters on a GPU.
+    """
 
     def __init__(self, model: nn.Module, decay: float):
         self.decay = decay
         self.updates = 0
-        self.shadow = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        self._model_state = model.state_dict()  # tensors share storage with the live model
+        self.load({k: v.detach().clone() for k, v in self._model_state.items()}, 0)
+
+    def load(self, shadow: dict, updates: int) -> None:
+        """Set the averaged weights (e.g. when resuming); keys must match the model."""
+        self.shadow, self.updates = shadow, updates
+        keys = list(self._model_state)
+        self._float_keys = [k for k in keys if self._model_state[k].dtype.is_floating_point]
+        self._other_keys = [k for k in keys if not self._model_state[k].dtype.is_floating_point]
+        self._shadow_f = [self.shadow[k] for k in self._float_keys]
+        self._model_f = [self._model_state[k] for k in self._float_keys]
 
     @torch.no_grad()
-    def update(self, model: nn.Module) -> None:
+    def update(self, model: nn.Module | None = None) -> None:
         # Warm-up: early on, average over the few steps seen so far, so the
         # random initial weights don't dominate short runs.
         self.updates += 1
         decay = min(self.decay, (1 + self.updates) / (10 + self.updates))
-        for k, v in model.state_dict().items():
-            if v.dtype.is_floating_point:
-                self.shadow[k].mul_(decay).add_(v.detach(), alpha=1 - decay)
-            else:
-                self.shadow[k].copy_(v)
+        torch._foreach_mul_(self._shadow_f, decay)
+        torch._foreach_add_(self._shadow_f, self._model_f, alpha=1 - decay)
+        for k in self._other_keys:
+            self.shadow[k].copy_(self._model_state[k])
 
 
 @torch.no_grad()
@@ -272,8 +285,7 @@ def train(cfg: TrainConfig, out_dir: str | Path, quiet: bool = False, resume: bo
         model.load_state_dict(st["model"])
         opt.load_state_dict(st["opt"])
         sched.load_state_dict(st["sched"])
-        ema.shadow = {k: v.to(device) for k, v in st["ema"].items()}
-        ema.updates = st["ema_updates"]
+        ema.load({k: v.to(device) for k, v in st["ema"].items()}, st["ema_updates"])
         torch.set_rng_state(st["torch_rng"])
         start_step, elapsed_before = st["step"], st["elapsed"]
         if not quiet:
@@ -289,14 +301,21 @@ def train(cfg: TrainConfig, out_dir: str | Path, quiet: bool = False, resume: bo
                       "elapsed": elapsed_before + time.time() - t0}, latest)
 
     loss_fn = nn.BCEWithLogitsLoss()
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True  # fixed input shapes: let cuDNN pick the fastest kernels
     pending = sorted(c for c in cfg.checkpoints_at if start_step * cfg.batch < c < cfg.samples)
     t0 = time.time()
-    running, n_running = 0.0, 0
+    # The loss is summed on the GPU and read back only when logging: reading it
+    # every step (loss.item()) would make the CPU wait for the GPU each step.
+    running, n_running = torch.zeros((), device=device), 0
     batches = ordered_batches(cfg, layout, start_step)
+    pin = device.type == "cuda"
 
     for step in range(start_step, steps):
         model.train()
         grid, target = next(batches)
+        if pin:  # pinned memory makes the copy truly asynchronous
+            grid, target = grid.pin_memory(), target.pin_memory()
         grid = grid.to(device, non_blocking=True).float()
         target = target.to(device, non_blocking=True)
         with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_bf16):
@@ -307,8 +326,8 @@ def train(cfg: TrainConfig, out_dir: str | Path, quiet: bool = False, resume: bo
         nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
         opt.step()
         sched.step()
-        ema.update(model)
-        running += loss.item()
+        ema.update()
+        running += loss.detach()
         n_running += 1
 
         done = step + 1
@@ -316,11 +335,11 @@ def train(cfg: TrainConfig, out_dir: str | Path, quiet: bool = False, resume: bo
         last = done == steps
         if done % cfg.log_every == 0 or last:
             secs = elapsed_before + time.time() - t0
-            row = {"step": done, "samples": seen, "loss": running / n_running,
+            row = {"step": done, "samples": seen, "loss": running.item() / n_running,
                    "lr": sched.get_last_lr()[0], "p": block_p(cfg, step // cfg.block_steps),
                    "seconds": round(secs, 1),
                    "samples_per_s": round((done - start_step) * cfg.batch / max(time.time() - t0, 1e-9))}
-            running, n_running = 0.0, 0
+            running, n_running = torch.zeros((), device=device), 0
             if done % (cfg.log_every * 5) == 0 or last:
                 row["val_ler_ema"] = _ema_val(model, ema, val_grid, val_obs)
             with log_path.open("a") as f:
